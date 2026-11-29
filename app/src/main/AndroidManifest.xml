@@ -43,6 +43,22 @@
             </intent-filter>
         </activity>
 
+        <!-- YouTube アプリの「共有」→「庵」で、動画をホームの時計の場所に固定で流す -->
+        <activity
+            android:name=".YtShareActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:label="庵で流す"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <activity
             android:name=".PinShortcutActivity"
             android:exported="true"

@@ -206,6 +206,61 @@ class MainActivity : Activity() {
     // ===== 四季のカラクリ（天気の長押し・新しい通知のとき） =====
     private lateinit var seasonView: SeasonView
 
+    // ===== YouTube をホームの上半分に固定で流す（YtPanel） =====
+    private var ytPanel: YtPanel? = null
+    private var ytLayout = 0
+    private var ytRev = 0L
+
+    // 時計の場所に合わせて、動画の位置と大きさを決める
+    private fun placeYt() {
+        val p = ytPanel ?: return
+        if (!::topArea.isInitialized || topArea.width == 0) return
+        val r = rectInRoot(topArea)
+        p.layoutParams = FrameLayout.LayoutParams(r.width().toInt(), r.height().toInt()).apply {
+            leftMargin = r.left.toInt(); topMargin = r.top.toInt()
+        }
+        p.setColors(textColor, divider)
+        p.arrange(ytLayout, r.width().toInt(), r.height().toInt())
+    }
+
+    // 時計たちを隠す／戻す（場所はそのまま残す）
+    private fun showTopItems(show: Boolean) {
+        for (i in 0 until topArea.childCount) topArea.getChildAt(i).visibility = if (show) View.VISIBLE else View.INVISIBLE
+    }
+
+    // 保存してある状態に合わせて、動画を出す・消す
+    private fun syncYt() {
+        val on = prefs.getBoolean("yt_on", false)
+        val id = prefs.getString("yt_id", "") ?: ""
+        if (!on || id.isEmpty()) {
+            ytPanel?.let { it.destroy(); rootFrame.removeView(it) }
+            ytPanel = null
+            showTopItems(true)
+            return
+        }
+        val rev = prefs.getLong("yt_rev", 0L)
+        var p = ytPanel
+        if (p == null) {
+            p = YtPanel(this) { closeYt() }
+            p.onPos = { prefs.edit().putInt("yt_pos", it).apply() }
+            // 時計の場所に重ねる（四季やアニメの演出よりは下）
+            rootFrame.addView(p, 1, FrameLayout.LayoutParams(1, 1))
+            ytPanel = p
+            ytRev = -1L
+        }
+        showTopItems(false)
+        placeYt()
+        if (rev != ytRev) {
+            ytRev = rev
+            p.load(id, prefs.getInt("yt_pos", 0))
+        }
+    }
+
+    private fun closeYt() {
+        prefs.edit().putBoolean("yt_on", false).apply()
+        syncYt()
+    }
+
     // ===== 開く・戻るの演出（TransitionFx） =====
     private lateinit var fx: TransitionFx
     private var openStyle = 1          // 0=なし 1=襖 2=墨 3=波紋 4=落款
@@ -430,6 +485,10 @@ class MainActivity : Activity() {
         topArea = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
+            // 動画（YouTube）を出しているときは、時計の場所の大きさが変わったら合わせ直す
+            addOnLayoutChangeListener { _, l, t, r, b, ol, ot, orr, ob ->
+                if (l != ol || t != ot || r != orr || b != ob) post { placeYt() }
+            }
             addView(weatherRow, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -534,6 +593,7 @@ class MainActivity : Activity() {
         seasonView = SeasonView(this)
         fx = TransitionFx(this)
         openStyle = prefs.getInt("open_fx", 1).coerceIn(0, 4)
+        ytLayout = prefs.getInt("yt_layout", 0).coerceIn(0, 2)
         backStyle = prefs.getInt("back_fx", 1).coerceIn(0, 4)
         rootFrame = FrameLayout(this).apply {
             addView(contentLayout, FrameLayout.LayoutParams(
@@ -746,6 +806,7 @@ class MainActivity : Activity() {
         storageStat.lightMode = isLight
         if (::seasonView.isInitialized) seasonView.lightMode = isLight
         if (::fx.isInitialized) { fx.lightMode = isLight; fx.accent = Wa.accent; fx.font = appTf }
+        placeYt()
         applyFont(window.decorView)
         appAdapter.notifyDataSetChanged()
         thread { LockWallpaper.update(this) }
@@ -1090,6 +1151,12 @@ class MainActivity : Activity() {
         homeShown = true
         // 開く演出の止め絵を消して、戻ってきた演出
         if (::fx.isInitialized) fx.clear()
+        // YouTube：共有で受け取った動画を出す／続きから流す
+        rootFrame.post {
+            val had = ytPanel != null
+            syncYt()
+            if (had) ytPanel?.resume()
+        }
         if (backPending) { backPending = false; rootFrame.post { playBack() } }
         if (seasonPending && seasonOnNotif && ::seasonView.isInitialized) {
             seasonPending = false
@@ -1127,6 +1194,7 @@ class MainActivity : Activity() {
         timeHandler.removeCallbacks(chargeTick)
         homeShown = false
         if (::seasonView.isInitialized) seasonView.stop()
+        ytPanel?.let { it.pause(); if (it.lastPos > 0) prefs.edit().putInt("yt_pos", it.lastPos).apply() }
         timeHandler.removeCallbacks(statsTick)
         ticker.stop()
         mediaBar.stop()
@@ -1527,7 +1595,7 @@ class MainActivity : Activity() {
     private var settingsScroll: ScrollView? = null
     // 設定の階層：-1=一覧 / 0〜7=各ページ
     private var settingsPage = -1
-    private val SETTING_PAGES = listOf("表示", "色合い", "文様", "文字", "四季", "通信量", "ロック画面", "控え", "動き")
+    private val SETTING_PAGES = listOf("表示", "色合い", "文様", "文字", "四季", "通信量", "ロック画面", "控え", "動き", "動画")
 
     private fun openSettingsPage(p: Int) {
         settingsPage = p
@@ -1690,6 +1758,28 @@ class MainActivity : Activity() {
             col.addView(rule(thin = true))
         }
 
+        // 縦に並べた選択肢：選択中は鳥の子色（白練では藍色）の細い枠、ほかは利休鼠
+        fun optionRows(names: List<String>, desc: List<String>, sel: Int, pick: (Int) -> Unit) {
+            names.forEachIndexed { i, n ->
+                val on = i == sel
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(16), dp(10), dp(16), dp(10))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(2).toFloat(); setColor(Color.TRANSPARENT)
+                        setStroke(dp(1), if (on) KINARI else SUMI_LINE)
+                    }
+                    isClickable = true
+                    setOnClickListener { if (!on) pick(i) }
+                }
+                row.addView(TextView(this).apply { text = n; setTextColor(if (on) KINARI else USUZUMI); textSize = 15f })
+                row.addView(TextView(this).apply { text = desc[i]; setTextColor(USUZUMI); textSize = 12f; setPadding(0, dp(3), 0, 0) })
+                col.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(if (i == 0) 14 else 8)
+                })
+            }
+        }
+
         if (settingsPage < 0) {
             // ── 表題 ──
             val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM }
@@ -1719,6 +1809,7 @@ class MainActivity : Activity() {
             menuRow(5, "締め日 ${closeDayLabel()}・上限 ${dataLimitGb()}GB")
             menuRow(6, if (LockWallpaper.isOn(this)) "1年の○を壁紙に" else "使わない")
             menuRow(8, "開く " + TransitionFx.OPEN_NAMES[openStyle] + "・戻る " + TransitionFx.BACK_NAMES[backStyle])
+            menuRow(9, "YouTube・" + YtPanel.LAYOUT_NAMES[ytLayout] + if (prefs.getBoolean("yt_on", false)) "・表示中" else "")
             menuRow(7, "書き出す・読み込む")
 
             // ── 更新 ──
@@ -1964,27 +2055,6 @@ class MainActivity : Activity() {
         }
         if (settingsPage == 8) {
         // ── 動き ──
-        // 縦に並べた選択肢：選択中は鳥の子色（白練では藍色）の細い枠、ほかは利休鼠
-        fun optionRows(names: List<String>, desc: List<String>, sel: Int, pick: (Int) -> Unit) {
-            names.forEachIndexed { i, n ->
-                val on = i == sel
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(16), dp(10), dp(16), dp(10))
-                    background = GradientDrawable().apply {
-                        cornerRadius = dp(2).toFloat(); setColor(Color.TRANSPARENT)
-                        setStroke(dp(1), if (on) KINARI else SUMI_LINE)
-                    }
-                    isClickable = true
-                    setOnClickListener { if (!on) pick(i) }
-                }
-                row.addView(TextView(this).apply { text = n; setTextColor(if (on) KINARI else USUZUMI); textSize = 15f })
-                row.addView(TextView(this).apply { text = desc[i]; setTextColor(USUZUMI); textSize = 12f; setPadding(0, dp(3), 0, 0) })
-                col.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = dp(if (i == 0) 14 else 8)
-                })
-            }
-        }
         section("開くとき")
         optionRows(TransitionFx.OPEN_NAMES, TransitionFx.OPEN_DESC, openStyle) {
             openStyle = it; prefs.edit().putInt("open_fx", it).apply(); renderSettings()
@@ -1995,6 +2065,19 @@ class MainActivity : Activity() {
         }
         col.addView(View(this), LinearLayout.LayoutParams(1, dp(14)))
         note("ホームのアイコンから開いたときに動きます。アプリが縮んでホームに戻る動きはAndroidの決まりで変えられないので、戻ったあとのホームの現れ方で演出します。")
+        }
+        if (settingsPage == 9) {
+        // ── 動画 ──
+        section("置き方")
+        optionRows(YtPanel.LAYOUT_NAMES, YtPanel.LAYOUT_DESC, ytLayout) {
+            ytLayout = it; prefs.edit().putInt("yt_layout", it).apply(); placeYt(); renderSettings()
+        }
+        col.addView(View(this), LinearLayout.LayoutParams(1, dp(14)))
+        note("YouTube アプリで見ている動画を「共有」→「庵」にすると、YouTube を止めて、ホームの時計の場所で続きから流します。ほかのアプリを開いている間は止まり、ホームに戻ると続きから流れます。")
+        if (prefs.getBoolean("yt_on", false)) {
+            col.addView(View(this), LinearLayout.LayoutParams(1, dp(14)))
+            choices(listOf("動画を閉じる"), -1) { closeYt(); renderSettings() }
+        }
         }
         applyFont(col)
     }
